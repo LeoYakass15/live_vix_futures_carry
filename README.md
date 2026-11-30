@@ -225,10 +225,3 @@ python backtest.py                # v1 backtest, statistics and charts in result
 python news_backtest.py           # v2 backtest (EPU news filter)
 python live.py week               # every weekend: P&L of the week, for each book
 python live.py positions          # every weekend: positions for Monday
-```
-
-References: Whaley (2013), *Trading Volatility: At What Cost?* Simon and Campasano (2014),
-*The VIX Futures Basis: Evidence and Trading Strategies*. Bailey and Lopez de Prado (2014),
-*The Deflated Sharpe Ratio*. Baker, Bloom and Davis (2016), *Measuring Economic Policy
-Uncertainty*. Harvey, Liu and Zhu (2016), *...and the Cross-Section of Expected
-Returns*. Moreira and Muir (2017), *Volatility-Managed Portfolios*.
