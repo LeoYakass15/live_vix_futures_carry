@@ -1,0 +1,46 @@
+The 6 declared v2 trials:
+    epu_percentile  epu_window  ...  t_stat  sharpe_out_of_sample
+0             0.7          30  ...   -0.27                -0.171
+1             0.7          90  ...   -0.36                -0.172
+2             0.8          30  ...    0.03                -0.116
+3             0.8          90  ...    0.34                -0.082
+4             0.9          30  ...    0.95                -0.053
+5             0.9          90  ...    0.98                -0.080
+
+[6 rows x 6 columns] 
+
+EPU cut-off: 157 (80th percentile of the 30-day average, 2006-2015)
+
+                     v1, in-sample  v2, in-sample  ...  v1, 2006-2026  v2, 2006-2026
+Return (ann.)                0.054          0.001  ...          0.025         -0.012
+Vol (ann.)                   0.147          0.139  ...          0.192          0.181
+Sharpe                       0.365          0.011  ...          0.129         -0.068
+t-stat                       1.156          0.033  ...          0.592         -0.310
+Max drawdown                -0.350         -0.371  ...         -0.675         -0.705
+Worst week                  -0.113         -0.113  ...         -0.509         -0.509
+Skew                        -1.378         -1.560  ...         -7.430         -8.688
+Kurtosis                     8.405          9.702  ...        133.343        165.823
+Weeks in the market          0.864          0.752  ...          0.882          0.691
+Weeks                      521.000        521.000  ...       1091.000       1091.000
+
+[10 rows x 6 columns]
+
+ n_trials                        33.000
+lucky_sharpe_annual              0.317
+deflated_sharpe_v2_in_sample     0.167
+deflated_sharpe_v1_in_sample     0.559
+dtype: float64
+Short weeks of v1 cut by the EPU, 2006-2015: 15%
+Short weeks of v1 cut by the EPU, 2016-2026: 31%
+
+                          EPU 30d the Friday before  ...     v2
+Crisis                                              ...       
+Lehman (Sep-Nov 2008)                           89  ... -0.059
+US downgrade (Aug 2011)                        138  ... -0.023
+China deval. (Aug 2015)                         62  ... -0.194
+Volmageddon (Feb 2018)                         118  ... -0.561
+Covid (Feb-Mar 2020)                            96  ... -0.109
+Yen carry (Aug 2024)                           148  ... -0.113
+Tariffs (Apr 2025)                             492  ...  0.000
+
+[7 rows x 4 columns]

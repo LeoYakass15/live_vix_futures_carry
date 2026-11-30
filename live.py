@@ -1,12 +1,16 @@
 """
-Live paper trading of the short VIX book (rules in RULES.md, history in LIVE.md).
+Live paper trading of the short VIX book, three versions side by side (rules in RULES.md,
+RULES_v2.md, RULES_v3.md, history in LIVE.md). Each version has its own 1 M USD book.
 
-Every weekend I download the CBOE settlements (scripts/download_cboe.py, in Google Colab)
-into data/cboe/vix_futures_cboe.csv. Then, in this order:
+    v1  short the front VIX future when the curve is in contango          (from 30 Nov 2026)
+    v2  v1, but cash when the news index EPU is high (news_backtest.py)   (from 7 Dec 2026)
+    v3  v1, but cash when Claude finds the news of the week worrying      (from 14 Dec 2026)
 
-    python live.py week        -> P&L of the week that just ended, chart, block for LIVE.md
-    python live.py positions   -> position for Monday (traded at Monday's settlement)
-    python live.py chart       -> the empty "live vs backtest" cone, before the first week
+Every weekend, in Google Colab: scripts/download_cboe.py -> data/cboe/vix_futures_cboe.csv
+and llm_filter.py -> results/llm/llm_score_YYYY-MM-DD.csv. Then, in this order:
+
+    python live.py week        -> P&L of the week that just ended, for each version, chart
+    python live.py positions   -> positions for Monday (traded at Monday's settlement)
 
 and I commit before Sunday midnight, Paris time, when VIX futures reopen.
 """
@@ -15,13 +19,19 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import backtest as bt
+import news_backtest as nb
+import llm_filter as llm
 
-CAPITAL = 1_000_000                     # paper capital in USD
+CAPITAL = 1_000_000                     # paper capital of each book, in USD
 MULTIPLIER = 1000                       # a VIX future pays 1,000 USD per point
 COST_PER_CONTRACT = bt.COST * MULTIPLIER    # 50 USD per contract traded
-FIRST_FRIDAY = "2026-11-27"             # first decision, traded on Monday 30 November 2026
-POSITIONS = "results/positions_live.csv"
-PNL = "results/live_pnl.csv"
+EPU_CUT = 157                           # frozen in RULES_v2.md (80th percentile, 2006-2015)
+VERSIONS = {   # first Friday of decision, positions file, P&L file
+    "v1": ("2026-11-27", "results/positions_live.csv", "results/live_pnl.csv"),
+    "v2": ("2026-12-04", "results/positions_v2.csv", "results/live_pnl_v2.csv"),
+    "v3": ("2026-12-11", "results/positions_v3.csv", "results/live_pnl_v3.csv"),
+}
+COLORS = {"v1": "black", "v2": bt.ORANGE, "v3": bt.AQUA}
 
 
 def refresh_vix():
@@ -32,11 +42,19 @@ def refresh_vix():
         print("FRED not reached, I keep data/vix_fred.csv:", e)
 
 
-def load_positions():
+def load_positions(path):
     try:
-        return pd.read_csv(POSITIONS, parse_dates=["friday", "hold"])
+        return pd.read_csv(path, parse_dates=["friday", "hold"])
     except FileNotFoundError:
         return pd.DataFrame()
+
+
+def load_llm_score(friday):
+    """Median Claude score of the week, or None if there is no file or Claude refused every time."""
+    try:
+        return llm.median_score(pd.read_csv(f"results/llm/llm_score_{friday:%Y-%m-%d}.csv")["score"])
+    except FileNotFoundError:
+        return None
 
 
 def week_pnl(px, pos, start, end):
@@ -61,7 +79,7 @@ def week_pnl(px, pos, start, end):
 
 
 def simulate(px, pos):
-    """Rebuilds the whole live track record from the positions file and the CBOE prices."""
+    """Rebuilds the whole live track record of one version from its positions file and the CBOE prices."""
     fridays = px.index.to_series().groupby(px.index.to_period("W-FRI")).max()
     fridays = fridays[fridays > pos["friday"].iloc[0]]
     nav, prev, rows = CAPITAL, pos["friday"].iloc[0], []
@@ -77,81 +95,106 @@ def new_positions():
     px, vix = bt.load_futures(), bt.load_vix()
     table = bt.weekly_table(px, vix)
     friday, row = table.index[-1], table.iloc[-1]
-    weight = bt.positions(table).iloc[-1] + 0.0            # + 0.0 turns -0.0 into 0.0
-    try:
-        nav = pd.read_csv(PNL)["nav"].iloc[-1]
-    except (FileNotFoundError, IndexError):
-        nav = CAPITAL
-    contracts = int(round(weight * nav / (row["hold_price"] * MULTIPLIER)))
     contango = row["ux2"] / row["ux1"] - 1
-    new = pd.DataFrame([{"friday": friday.date(), "ux1": row["ux1"], "ux2": row["ux2"], "contango": round(contango, 4),
-                         "hold": row["hold"].date(), "hold_price": row["hold_price"], "vol": round(row["vol"], 4),
-                         "weight": round(weight, 4), "contracts": contracts}])
-    if friday >= pd.Timestamp(FIRST_FRIDAY):
-        old = load_positions()
+
+    # the three signals
+    w1 = bt.positions(table).iloc[-1] + 0.0                    # + 0.0 turns -0.0 into 0.0
+    epu = nb.epu_on_fridays(nb.load_epu(), [friday]).iloc[0]   # EPU 30-day average known on Wednesday
+    score = load_llm_score(friday)
+    weights = {"v1": w1,
+               "v2": w1 if epu <= EPU_CUT else 0.0,
+               "v3": w1 if score is not None and score < llm.CUT else 0.0}   # no score = cash
+
+    print(f"### Positions for Monday {friday + pd.offsets.BDay(1):%d %B %Y}\n")
+    print("| Friday | UX1 | UX2 | UX2 / UX1 - 1 | EPU 30 days (cut-off 157) | Claude score (cut-off 60) |")
+    print("|---|---|---|---|---|---|")
+    print(f"| {friday:%d/%m/%Y} | {row['ux1']:.2f} | {row['ux2']:.2f} | {contango:+.1%} | {epu:.0f} | "
+          f"{'no score' if score is None else f'{score:.0f}'} |\n")
+    print("| Book | Signal | Contracts | Notional (% of NAV) | Loss if the future doubles on Monday |")
+    print("|---|---|---|---|---|")
+
+    for v, (first, path, pnl_path) in VERSIONS.items():
+        if friday < pd.Timestamp(first):
+            continue
+        try:
+            nav = pd.read_csv(pnl_path)["nav"].iloc[-1]
+        except (FileNotFoundError, IndexError):
+            nav = CAPITAL
+        w = weights[v]
+        contracts = int(round(w * nav / (row["hold_price"] * MULTIPLIER)))
+        new = pd.DataFrame([{"friday": friday.date(), "ux1": row["ux1"], "ux2": row["ux2"], "contango": round(contango, 4),
+                             "epu_30d": round(epu, 1), "llm_score": score, "hold": row["hold"].date(),
+                             "hold_price": row["hold_price"], "vol": round(row["vol"], 4),
+                             "weight": round(w, 4), "contracts": contracts}])
+        old = load_positions(path)
         if len(old):
             old = old[old["friday"] != friday]
         book = pd.concat([old, new])
         for col in ["friday", "hold"]:
             book[col] = pd.to_datetime(book[col]).dt.strftime("%Y-%m-%d")
-        book.to_csv(POSITIONS, index=False)
-    else:
-        print(f"(Last Friday in the data is {friday:%d %B %Y}, before the launch: nothing saved.)\n")
-
-    notional = abs(contracts) * row["hold_price"] * MULTIPLIER
-    signal = "contango: **short**" if weight < 0 else "backwardation: **cash**"
-    print(f"### Position for Monday {friday + pd.offsets.BDay(1):%d %B %Y}\n")
-    print("| Friday | UX1 | UX2 | UX2 / UX1 - 1 | Signal |\n|---|---|---|---|---|")
-    print(f"| {friday:%d/%m/%Y} | {row['ux1']:.2f} | {row['ux2']:.2f} | {contango:+.1%} | {signal} |\n")
-    print(f"Position: **{contracts:+d} contracts** of the VIX future expiring {row['hold']:%d %b %Y} "
-          f"(price {row['hold_price']:.2f}), notional {notional:,.0f} USD = {abs(weight):.0%} of the NAV. "
-          f"Vol of this future over 20 days: {row['vol']:.0%}.\n")
-    print(f"Stress test: if this future doubles on Monday (February 2018), the book loses {notional:,.0f} USD.")
+        book.to_csv(path, index=False)
+        notional = abs(contracts) * row["hold_price"] * MULTIPLIER
+        signal = "**short**" if w < 0 else "cash"
+        print(f"| {v} | {signal} | {contracts:+d} | {abs(w):.0%} | {notional:,.0f} USD |")
+    print(f"\nFuture: expiry {row['hold']:%d %b %Y}, price {row['hold_price']:.2f}, "
+          f"volatility over 20 days {row['vol']:.0%}.")
 
 
 def weekly_report():
-    pos = load_positions()
-    if pos.empty:
-        print("No live position yet."); return
-    hist = simulate(bt.load_futures(), pos)
-    if hist.empty:
+    px = bt.load_futures()
+    books = {}
+    for v, (first, path, pnl_path) in VERSIONS.items():
+        pos = load_positions(path)
+        if pos.empty:
+            continue
+        hist = simulate(px, pos)
+        if hist.empty:
+            continue
+        hist["cumulative"] = hist["nav"] / CAPITAL - 1
+        hist.to_csv(pnl_path, index=False, float_format="%.4f", date_format="%Y-%m-%d")
+        books[v] = hist
+    if not books:
         print("No live week yet."); return
-    hist["cumulative"] = hist["nav"] / CAPITAL - 1
-    hist.to_csv(PNL, index=False, float_format="%.4f", date_format="%Y-%m-%d")
-    last = hist.iloc[-1]
-    dd = (hist["nav"] / hist["nav"].cummax() - 1).iloc[-1]
-    held = pos[pos["friday"] < last["friday"]].iloc[-1]
-    side = "Short" if held["contracts"] < 0 else "Cash"
-    print(f"### Week {len(hist)}, ending Friday {last['friday']:%d %B %Y}\n")
-    print("| Position held | Contracts | Future | P&L (USD) | Costs (USD) |\n|---|---|---|---|---|")
-    print(f"| {side} | {held['contracts']:+d} | expiry {held['hold']:%d %b %Y} | {last['pnl_usd']:+,.0f} |"
-          f" {-last['costs_usd']:,.0f} |\n")
-    print(f"**Week: {last['pnl_pct']:+.2%} ({last['pnl_usd']:+,.0f} USD). Since launch: "
-          f"{last['cumulative']:+.2%}. NAV {last['nav']:,.0f} USD. Drawdown {dd:.1%}.**")
-    live_chart(hist)
+    last_friday = max(h["friday"].iloc[-1] for h in books.values())
+    print(f"### Week ending Friday {last_friday:%d %B %Y}\n")
+    print("| Book | Weeks | Position held | Week (USD) | Week | Since launch | NAV (USD) | Drawdown |")
+    print("|---|---|---|---|---|---|---|---|")
+    for v, hist in books.items():
+        last = hist.iloc[-1]
+        held = load_positions(VERSIONS[v][1])
+        held = held[held["friday"] < last["friday"]].iloc[-1]
+        side = f"short {held['contracts']:+d}" if held["contracts"] < 0 else "cash"
+        dd = (hist["nav"] / hist["nav"].cummax() - 1).iloc[-1]
+        print(f"| {v} | {len(hist)} | {side} | {last['pnl_usd']:+,.0f} | {last['pnl_pct']:+.2%} | "
+              f"{last['cumulative']:+.2%} | {last['nav']:,.0f} | {dd:.1%} |")
+    live_chart(books)
 
 
-def live_chart(hist):
-    """Live P&L against what the backtest expects (mean, 1 and 2 standard deviations)."""
+def live_chart(books):
+    """Live P&L of each book against what the v1 backtest expects (mean, 1 and 2 standard deviations)."""
     bt_pnl = pd.read_csv("results/weekly_pnl.csv", index_col=0)["rule"]
     mu, sigma = bt_pnl.mean(), bt_pnl.std()
-    weeks = np.arange(0, max(52, len(hist)) + 1)          # the cone covers the first year
-    live = np.r_[0, hist["cumulative"].values] if len(hist) else np.array([0.0])
+    n = max([52] + [len(h) for h in books.values()])
+    weeks = np.arange(0, n + 1)                           # the cone covers the first year
     plt.figure(figsize=(8, 4))
     for k, a in [(2, 0.12), (1, 0.25)]:
         plt.fill_between(weeks, mu * weeks - k * sigma * np.sqrt(weeks), mu * weeks + k * sigma * np.sqrt(weeks),
                          color=bt.BLUE, alpha=a, lw=0)
-    plt.plot(weeks, mu * weeks, color=bt.BLUE, ls="--", label="Backtest expectation (1 and 2 std)")
-    plt.plot(np.arange(len(live)), live, color="black", lw=2, marker="o", label="Live")
+    plt.plot(weeks, mu * weeks, color=bt.BLUE, ls="--", label="Backtest v1 expectation (1 and 2 std)")
+    v1_start = pd.Timestamp(VERSIONS["v1"][0])
+    for v, h in books.items():
+        offset = len(pd.date_range(v1_start, pd.Timestamp(VERSIONS[v][0]), freq="W-FRI")) - 1   # weeks after v1 launch
+        x = np.arange(offset, offset + len(h) + 1)
+        plt.plot(x, np.r_[0, h["cumulative"].values], color=COLORS[v], lw=2, marker="o", ms=3, label=f"Live {v}")
     plt.axhline(0, color="grey", lw=0.8)
-    plt.xlabel("Weeks since launch"); plt.ylabel("Cumulative return"); plt.legend(loc="upper left")
+    plt.xlabel("Weeks since launch (30 November 2026)"); plt.ylabel("Cumulative return"); plt.legend(loc="upper left")
     plt.title("Live vs backtest"); plt.tight_layout(); plt.savefig("results/6_live_vs_backtest.png", dpi=120)
     plt.close()
 
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "chart":         # empty cone before the first week
-        live_chart(pd.DataFrame({"cumulative": []}))
+        live_chart({})
     elif len(sys.argv) > 1 and sys.argv[1] == "positions":
         new_positions()
     else:

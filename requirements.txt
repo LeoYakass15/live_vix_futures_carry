@@ -3,3 +3,6 @@ numpy
 matplotlib
 scipy
 statsmodels
+requests
+pydantic
+anthropic
